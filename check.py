@@ -3,8 +3,8 @@
 """学位论文一键自检脚本（Python 标准库，无需安装依赖）。
 
 用法：
-    python check.py .            # 检查当前目录的 Quarto 项目
-    python check.py /path/to/proj
+    python3 check.py .           # 检查当前目录的 Quarto 项目（Windows 上通常是 python）
+    python3 check.py /path/to/proj
 
 判定范围：机器可判定的技术条件（清单中标记 🤖 的项）。
 人眼项（封面、学校模板一致性、三线表观感等）见 checklist.md。
@@ -92,7 +92,7 @@ def strip_code(text):
 def check_yaml(root, entries, yaml_path):
     section("A. 模板与配置层")
     if not yaml_path:
-        report(FAIL, 6, "找不到 _quarto.yml，无法检查三格式声明")
+        report(FAIL, 6, "找不到 _quarto.yml——请在你的论文项目根目录运行，不要在模板仓克隆目录内运行")
         return None
 
     fmt = lookup(entries, ["format"])
@@ -102,7 +102,10 @@ def check_yaml(root, entries, yaml_path):
 
     declared = [n for n in ("html", "pdf", "docx")
                 if lookup(entries, ["format", n]) is not None]
-    if not declared:
+    top_csl = lookup(entries, ["csl"])
+    if top_csl and top_csl[0] and top_csl[2] == 0:
+        report(OK, 6, "顶层 csl: 一处声明，三格式共用")
+    elif not declared:
         report(FAIL, 6, "format: 下未发现 html / pdf / docx 任何一个格式")
     else:
         missing = [n for n in declared
@@ -114,9 +117,16 @@ def check_yaml(root, entries, yaml_path):
 
     crossref = lookup(entries, ["crossref"])
     if crossref is None:
-        report(WARN, 15, "未配置 crossref:，Word/PDF 的图表题注可能显示英文前缀")
+        report(WARN, 15, "未配置 crossref:，图表题注可能显示英文前缀（写法见 README 第 2 步）")
     else:
-        report(OK, 15, "已配置 crossref: 中文题注标签")
+        want = {"fig-title": "图", "tbl-title": "表", "fig-prefix": "图",
+                "tbl-prefix": "表", "eq-prefix": "公式"}
+        bad = [k for k, v in want.items()
+               if not (lambda h: h and v in h[0])(lookup(entries, ["crossref", k]))]
+        if bad:
+            report(WARN, 15, f"crossref 中 {'、'.join(bad)} 未设为中文值，题注/引用前缀可能为英文")
+        else:
+            report(OK, 15, "已配置 crossref: 中文题注标签")
 
     bib = lookup(entries, ["bibliography"])
     if bib is None or not bib[0]:
@@ -134,12 +144,13 @@ def check_reference_doc(root, entries):
     if not p.is_absolute():
         p = root / p
     if not p.exists():
-        report(FAIL, 3, f"reference-doc 指向的文件不存在：{raw}")
+        report(FAIL, 1, f"reference-doc 指向的文件不存在：{raw}")
         return
-    report(OK, 3, f"reference-doc 文件存在：{raw}")
+    report(OK, 1, f"reference-doc 文件存在：{raw}")
 
     required = ["Normal", "Title", "Subtitle", "Heading1", "Heading2",
-                "Heading3", "Caption", "TableCaption", "Bibliography"]
+                "Heading3", "Caption", "TableCaption", "ImageCaption",
+                "BodyText", "FirstParagraph", "Abstract", "Bibliography"]
     try:
         with zipfile.ZipFile(p) as z:
             xml = z.read("word/styles.xml").decode("utf-8", "ignore")
@@ -161,9 +172,9 @@ def check_reference_doc(root, entries):
             if re.search(r"word/(header|footer)\d+\.xml$", n)
         )
     if "江苏大学" in hdr or "论文题目" in hdr:
-        report(WARN, 17, "页眉页脚仍有校名或题目占位；若是本校模板可忽略，通用模板应清空")
+        report(WARN, 1, "页眉页脚仍有校名或题目占位；若是本校模板可忽略，通用模板应清空")
     else:
-        report(OK, 17, "页眉页脚无校名／题目占位残留")
+        report(OK, 1, "页眉页脚无校名／题目占位残留")
 
 
 def check_bib(root):
@@ -183,16 +194,28 @@ def check_bib(root):
     for p in bibs:
         text = p.read_text(encoding="utf-8", errors="ignore")
         for m in re.finditer(r"@(\w+)\s*\{", text):
-            counts[m.group(1)] = counts.get(m.group(1), 0) + 1
-        for m in re.finditer(r"@misc\s*\{[^@]*?\}", text, flags=re.S):
-            if not re.search(r"url\s*=", m.group(0), flags=re.I):
+            counts[m.group(1).lower()] = counts.get(m.group(1).lower(), 0) + 1
+        # 按花括号配平截取 @misc 条目，避免在 author={...} 的首个 } 处截断误报
+        for m in re.finditer(r"@misc\s*\{", text, flags=re.I):
+            depth, i = 1, m.end()
+            while i < len(text) and depth:
+                depth += {"{": 1, "}": -1}.get(text[i], 0)
+                i += 1
+            if not re.search(r"url\s*=", text[m.start():i], flags=re.I):
                 misc_no_url += 1
 
     known = {"article": "[J]", "book": "[M]", "thesis": "[D]",
-             "standard": "[S]", "online": "[EB/OL]", "misc": "[Z/OL]"}
+             "phdthesis": "[D]", "mastersthesis": "[D]",
+             "inproceedings": "[C]", "techreport": "[R]",
+             "incollection": "[M]", "patent": "[P]",
+             "online": "[EB/OL]", "misc": "[Z/OL]", "standard": "[A]（经 .bib）"}
     mapping = "、".join(f"@{k}→{v}" for k, v in known.items())
     report(OK, 7, f"共 {sum(counts.values())} 条文献：{mapping}")
-    unknown = [k for k in counts if k.lower() not in known]
+    if counts.get("standard"):
+        report(WARN, 7, f"{counts['standard']} 条 @standard 经 .bib 会输出 [A] 而非 [S]；"
+                        '要 [S] 须改走 CSL-JSON "type": "standard"（教材 8.6）')
+    unknown = [k for k in counts
+               if k not in known and k not in {"string", "preamble", "comment"}]
     if unknown:
         report(WARN, 7, f"非常见类型 {'、'.join('@' + k for k in unknown)}，请核对国标标识")
     if misc_no_url:

@@ -2,3 +2,9 @@ __pycache__/
 *.pyc
 .DS_Store
 Thumbs.db
+
+# 试渲染产物（勿在克隆目录内渲染）
+_book/
+.quarto/
+*_files/
+*.html
